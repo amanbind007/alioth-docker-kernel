@@ -26,20 +26,40 @@ jobs:
           curl -fsSL https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/mirror-goog-main-llvm-toolchain-source/clang-r596125.tar.gz | tar -xz -C clang
           echo "$PWD/clang/bin" >> $GITHUB_PATH
           clang/bin/clang --version
+      - name: Fetch MT7662U firmware (outside kernel git tree)
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/firmware/mediatek"
+          curl -fsSL https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/mediatek/mt7662u.bin \
+            -o "$GITHUB_WORKSPACE/firmware/mediatek/mt7662u.bin"
+          curl -fsSL https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/mediatek/mt7662u_rom_patch.bin \
+            -o "$GITHUB_WORKSPACE/firmware/mediatek/mt7662u_rom_patch.bin"
+          ls -la "$GITHUB_WORKSPACE/firmware/mediatek"
       - name: Configure
         working-directory: kernel
         run: |
           mkdir out && cp ../config out/.config
-          OPTS="SYSVIPC POSIX_MQUEUE IPC_NS PID_NS CGROUP_DEVICE CGROUP_PIDS BRIDGE_NETFILTER NETFILTER_XT_MATCH_ADDRTYPE"
-          for c in $OPTS; do scripts/config --file out/.config -e $c; done
+          DOCKER_OPTS="SYSVIPC POSIX_MQUEUE IPC_NS PID_NS CGROUP_DEVICE CGROUP_PIDS BRIDGE_NETFILTER NETFILTER_XT_MATCH_ADDRTYPE CFS_BANDWIDTH BLK_DEV_THROTTLING FANOTIFY OVERLAY_FS_INDEX OVERLAY_FS_REDIRECT_DIR MACVLAN IPVLAN VXLAN CGROUP_NET_CLASSID CGROUP_NET_PRIO"
+          WIFI_OPTS="MAC80211 MAC80211_LEDS CFG80211_WEXT MT76x2U MT76x0U MT7601U RT2X00 RT2800USB RT2800USB_RT33XX RT2800USB_RT35XX RT2800USB_RT3573 RT2800USB_RT53XX RT2800USB_RT55XX RT2800USB_UNKNOWN ATH_CARDS ATH9K_HTC EEPROM_93CX6 RTL8187 RTL8XXXU RTL8XXXU_UNTESTED"
+          USB_OPTS="USB_SERIAL_CH341 USB_SERIAL_PL2303 USB_NET_SMSC95XX USB_UAS"
+          ALL_OPTS="$DOCKER_OPTS $WIFI_OPTS $USB_OPTS"
+          for c in $ALL_OPTS; do scripts/config --file out/.config -e $c; done
+          scripts/config --file out/.config --set-str EXTRA_FIRMWARE "mediatek/mt7662u.bin mediatek/mt7662u_rom_patch.bin"
+          scripts/config --file out/.config --set-str EXTRA_FIRMWARE_DIR "$GITHUB_WORKSPACE/firmware"
           make $MAKE_ARGS olddefconfig
-          for c in $OPTS; do grep -q "^CONFIG_$c=y" out/.config || { echo "FAIL: $c"; exit 1; }; done
+          for c in $ALL_OPTS; do grep -q "^CONFIG_$c=y" out/.config || { echo "FAIL: $c"; exit 1; }; done
+          grep -q 'CONFIG_EXTRA_FIRMWARE="mediatek/mt7662u.bin mediatek/mt7662u_rom_patch.bin"' out/.config || { echo "FAIL: EXTRA_FIRMWARE"; exit 1; }
       - name: Build
         working-directory: kernel
         run: |
           make $MAKE_ARGS -j$(nproc) Image
-          echo "Release: $(cat out/include/config/kernel.release)"
+          REL=$(cat out/include/config/kernel.release)
+          echo "Release: $REL"
+          test "$REL" = "4.19.325-cip135-st19-perf-g2fbe35cee4e6" || { echo "FAIL: unexpected kernel.release $REL"; exit 1; }
       - uses: actions/upload-artifact@v4
         with:
           name: Image
           path: kernel/out/arch/arm64/boot/Image
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-config
+          path: kernel/out/.config
